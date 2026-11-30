@@ -1,0 +1,135 @@
+### hi from Olivia
+
+### installs
+if (!require("BiocManager", quietly = TRUE)) install.packages("BiocManager")
+BiocManager::install("EBImage")
+install.packages("writexl")
+
+library(EBImage)
+library(writexl)
+
+##### input info
+input_folder  <- "path/to/your/image_folder"
+file_pattern  <- "\\.tiff?$"     
+
+### channels 
+dapi_page     <- 1                # channel for nuclear stain
+if_page       <- 2                # channel for target stain
+
+### segmentation and background
+blur_sigma    <- 2                # Smoothing before thresholding
+min_nuc_area  <- 100              # Minimum pixel area to count as a nucleus
+watershed_tol <- 1                # Higher = less splitting of touching nuclei
+bg_quantile   <- 0.05             # Quantile used for background subtraction (0 to 1)
+
+
+########## helpers ##########
+
+load_multipage_tif <- function(filepath) {
+  stack <- readImage(filepath)
+  colorMode(stack) <- Grayscale  # make pages 2D channels instead of RGB
+  
+  num_pages <- numberOfFrames(stack, type = "total")
+  if (num_pages < max(dapi_page, if_page)) {
+    stop(sprintf("File '%s' only has %d page(s), cannot extract page %d.", 
+                 basename(filepath), num_pages, max(dapi_page, if_page)))
+  }
+  
+  list(
+    dapi   = getFrame(stack, dapi_page, type = "total"),
+    target = getFrame(stack, if_page, type = "total"),
+    name   = tools::file_path_sans_ext(basename(filepath))
+  )
+}
+
+process_sample <- function(dapi_img, if_img, sample_name) {
+  ### subtract background
+  if_bg <- quantile(if_img, bg_quantile)
+  if_clean <- if_img - if_bg
+  if_clean[if_clean < 0] <- 0
+  
+  ### segment nuclei
+  dapi_smooth <- gblur(dapi_img, sigma = blur_sigma)
+  nuc_mask <- dapi_smooth > otsu(dapi_smooth)
+  nuc_mask <- fillHull(nuc_mask)
+  nuc_labeled <- watershed(distmap(nuc_mask), tolerance = watershed_tol, ext = 1)
+  
+  ### filter debris
+  nuc_features <- computeFeatures.shape(nuc_labeled)
+  if (!is.null(nuc_features)) {
+    small_objects <- which(nuc_features[, "s.area"] < min_nuc_area)
+    nuc_labeled <- rmObjects(nuc_labeled, small_objects)
+  }
+  
+  total_nuclei <- max(nuc_labeled)
+  
+  # nuclear = Hoechst, non-nuclear = no Hoechst. not using cytoplasmic marker 
+  is_nuclear <- nuc_labeled > 0
+  is_cytoplasmic <- !is_nuclear
+  
+  ### quantify IF stain
+  nuclear_pixels     <- if_clean[is_nuclear]
+  cytoplasmic_pixels <- if_clean[is_cytoplasmic]
+  
+  total_if_nuclear     <- sum(nuclear_pixels)
+  total_if_cytoplasmic <- sum(cytoplasmic_pixels)
+  total_if_whole_image <- sum(if_clean)
+  
+  # safeguard against division by zero if an image has 0 cells (unlikely but maybe)
+  safe_div <- function(num, den) ifelse(den > 0, num / den, NA)
+  
+  metrics <- data.frame(
+    Sample = sample_name,
+    Total_Nuclei = total_nuclei,
+    Mean_Nuclear_IF = ifelse(length(nuclear_pixels) > 0, mean(nuclear_pixels), NA),
+    Mean_Cytoplasmic_IF = ifelse(length(cytoplasmic_pixels) > 0, mean(cytoplasmic_pixels), NA),
+    Total_IF_Per_Cell = safe_div(total_if_whole_image, total_nuclei),
+    Nuclear_IF_Per_Cell = safe_div(total_if_nuclear, total_nuclei),
+    Cytoplasmic_IF_Per_Cell = safe_div(total_if_cytoplasmic, total_nuclei),
+    Cyto_to_Nuc_Ratio = safe_div(total_if_cytoplasmic, total_if_nuclear)
+  )
+  
+  return(list(metrics = metrics, nuc_labeled = nuc_labeled, if_clean = if_clean, dapi_img = dapi_img))
+}
+
+### check segmentation with example image
+
+sample_files <- list.files(input_folder, pattern = file_pattern, full.names = TRUE, ignore.case = TRUE)
+
+if (length(sample_files) == 0) {
+  stop("No .tif or .tiff files found! Check your input_folder path.")
+}
+
+# Test on the 1st multipage TIFF
+test_data <- load_multipage_tif(sample_files[1])
+test_res  <- process_sample(test_data$dapi, test_data$target, test_data$name)
+
+# Display visual check (Cyan outlines = segmented nuclei; Green = background-subtracted IF)
+rgb_check <- rgbImage(green = normalize(test_res$if_clean), blue = normalize(test_res$dapi_img))
+rgb_check <- paintObjects(test_res$nuc_labeled, rgb_check, col = "#00FFFF", thick = TRUE)
+display(rgb_check, method = "raster")
+
+cat("\n--- EXAMPLE IMAGE CHECK:", test_data$name, "---\n")
+print(test_res$metrics)
+
+### confirmation & batch quant
+
+proceed <- readline(prompt = "Does the segmentation look accurate? Type 'y' to run all images, or anything else to stop: ")
+
+if (tolower(trimws(proceed)) == "y") {
+  cat("Processing", length(sample_files), "multipage TIFFs...\n")
+  
+  all_results <- lapply(seq_along(sample_files), function(i) {
+    img_data <- load_multipage_tif(sample_files[i])
+    cat(sprintf("[%d/%d] Quantifying %s...\n", i, length(sample_files), img_data$name))
+    process_sample(img_data$dapi, img_data$target, img_data$name)$metrics
+  })
+  
+  final_df <- do.call(rbind, all_results)
+  output_path <- file.path(input_folder, "IF_Quantification_Results.xlsx")
+  write_xlsx(final_df, output_path)
+  
+  cat("\nDone! Results saved to:", output_path, "\n")
+} else {
+  cat("Batch run aborted. Adjust parameters in Section 1 and re-run.\n")
+}
