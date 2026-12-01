@@ -13,3 +13,8 @@ ImageJ macro -
         - open imageJ - type '[' - paste code - select folder - run 
     excel sheet will be sent to the folder the images are in
     area is in uM^2 - converted from pixels - this conversion is ONLY accurate for 10x incucyte images. 
+
+IF quant - 
+    files don't need to be in WD
+    files DO need to be RGB tiffs
+    excel and check image will export to the file they came from
