@@ -1,29 +1,49 @@
+---
+title: "IF code"
+output: html_document
+date: "2026-12-01"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r setup, include=FALSE}
+
 ### hi from Olivia
 
-### installs
+########## installs ##########
+
 if (!require("BiocManager", quietly = TRUE)) install.packages("BiocManager")
-BiocManager::install("EBImage")
+install.packages("writexl")
+BiocManager::install("EBImage", update = FALSE, ask = FALSE)
 install.packages("writexl")
 
 library(EBImage)
 library(writexl)
+```
 
-##### input info
-input_folder  <- "path/to/your/image_folder"
+```{r setup, include=FALSE}
+#--------- run this chunk for test image ---------#
+
+
+### input info
+input_folder  <- "//research1/Research_Shared/CHRC/Khurshid_Lab/Lab Data/SoRa Imaging/112526_OP FLNBC1 HepG2_YAP TAZ/for quantifying/C1_TAZ"
 file_pattern  <- "\\.tiff?$"     
 
 ### channels 
-dapi_page     <- 1                # channel for nuclear stain
-if_page       <- 2                # channel for target stain
+dapi_page     <- 3                # channel for nuclear stain
+if_page       <- 1                # channel for target stain
 
 ### segmentation and background
-blur_sigma    <- 2                # Smoothing before thresholding
-min_nuc_area  <- 100              # Minimum pixel area to count as a nucleus
-watershed_tol <- 1                # Higher = less splitting of touching nuclei
-bg_quantile   <- 0.05             # Quantile used for background subtraction (0 to 1)
+blur_sigma    <- 2                # smooth before thresholding
+min_nuc_area  <- 3000             # minimum pixel area (odd #)
+watershed_tol <- 1                # watershed tolerance: higher = less splitting of touching nuclei
+bg_quantile   <- 0.05             # quantile used for background subtraction (0 to 1)
+nuc_thresh_offset <- 0.02             # lower = detects dimmer nuclei (try 0.01 to 0.05)
+nuc_window_radius <- 50               # local neighborhood size in pixels (~1.5-2x nucleus diameter)
 
-
-########## helpers ##########
+### help
 
 load_multipage_tif <- function(filepath) {
   stack <- readImage(filepath)
@@ -43,15 +63,22 @@ load_multipage_tif <- function(filepath) {
 }
 
 process_sample <- function(dapi_img, if_img, sample_name) {
-  ### subtract background
+  ### subtract background from IF channel
   if_bg <- quantile(if_img, bg_quantile)
   if_clean <- if_img - if_bg
   if_clean[if_clean < 0] <- 0
   
-  ### segment nuclei
-  dapi_smooth <- gblur(dapi_img, sigma = blur_sigma)
-  nuc_mask <- dapi_smooth > otsu(dapi_smooth)
+  ### segment nuclei (log-compressed + adaptive local thresholding)
+  dapi_norm   <- normalize(dapi_img)
+  dapi_log    <- normalize(log1p(dapi_norm * 100)) # Boosts dim nuclei relative to bright ones
+  dapi_smooth <- gblur(dapi_log, sigma = blur_sigma)
+  
+  # Adaptive threshold compares each pixel to its local neighborhood
+  nuc_mask <- thresh(dapi_smooth, w = nuc_window_radius, h = nuc_window_radius, offset = nuc_thresh_offset)
   nuc_mask <- fillHull(nuc_mask)
+  
+  # Clean jagged edges before watershed
+  nuc_mask <- opening(nuc_mask, makeBrush(5, shape = "disc"))
   nuc_labeled <- watershed(distmap(nuc_mask), tolerance = watershed_tol, ext = 1)
   
   ### filter debris
@@ -63,7 +90,7 @@ process_sample <- function(dapi_img, if_img, sample_name) {
   
   total_nuclei <- max(nuc_labeled)
   
-  # nuclear = Hoechst, non-nuclear = no Hoechst. not using cytoplasmic marker 
+  ### nuclear = Hoechst, non-nuclear (cyto) = no Hoechst. not using cytoplasmic marker 
   is_nuclear <- nuc_labeled > 0
   is_cytoplasmic <- !is_nuclear
   
@@ -75,7 +102,7 @@ process_sample <- function(dapi_img, if_img, sample_name) {
   total_if_cytoplasmic <- sum(cytoplasmic_pixels)
   total_if_whole_image <- sum(if_clean)
   
-  # safeguard against division by zero if an image has 0 cells (unlikely but maybe)
+  ### safeguard against division by zero (unlikely but maybe)
   safe_div <- function(num, den) ifelse(den > 0, num / den, NA)
   
   metrics <- data.frame(
@@ -91,8 +118,12 @@ process_sample <- function(dapi_img, if_img, sample_name) {
   
   return(list(metrics = metrics, nuc_labeled = nuc_labeled, if_clean = if_clean, dapi_img = dapi_img))
 }
+```
 
-### check segmentation with example image
+
+```{r setup, include=FALSE}
+
+########## check segmentation with example image ##########
 
 sample_files <- list.files(input_folder, pattern = file_pattern, full.names = TRUE, ignore.case = TRUE)
 
@@ -100,21 +131,28 @@ if (length(sample_files) == 0) {
   stop("No .tif or .tiff files found! Check your input_folder path.")
 }
 
-# Test on the 1st multipage TIFF
-test_data <- load_multipage_tif(sample_files[1])
+### test on the 1st multipage TIFF
+test_data <- load_multipage_tif(sample_files[2])    # sample_files[x] change the number to change example file in folder
 test_res  <- process_sample(test_data$dapi, test_data$target, test_data$name)
 
-# Display visual check (Cyan outlines = segmented nuclei; Green = background-subtracted IF)
+### display visual check (pink outlines = segmented nuclei; Green = background-subtracted IF)
 rgb_check <- rgbImage(green = normalize(test_res$if_clean), blue = normalize(test_res$dapi_img))
-rgb_check <- paintObjects(test_res$nuc_labeled, rgb_check, col = "#00FFFF", thick = TRUE)
-display(rgb_check, method = "raster")
+rgb_check <- paintObjects(test_res$nuc_labeled, rgb_check, col = "hotpink4", thick = TRUE)
+
+### plot & save png to input_folder
+plot(rgb_check)
+check_path <- file.path(input_folder, paste0("CHECK_", test_data$name, ".png"))
+writeImage(rgb_check, check_path, type = "png")
+cat("\nSaved visual check to:", check_path, "\n")
 
 cat("\n--- EXAMPLE IMAGE CHECK:", test_data$name, "---\n")
 print(test_res$metrics)
+```
 
-### confirmation & batch quant
 
-proceed <- readline(prompt = "Does the segmentation look accurate? Type 'y' to run all images, or anything else to stop: ")
+```{r setup, include=FALSE}
+
+#---------- run this ONLY if example image is good ---------#
 
 if (tolower(trimws(proceed)) == "y") {
   cat("Processing", length(sample_files), "multipage TIFFs...\n")
@@ -133,3 +171,4 @@ if (tolower(trimws(proceed)) == "y") {
 } else {
   cat("Batch run aborted. Adjust parameters in Section 1 and re-run.\n")
 }
+```
