@@ -28,7 +28,7 @@ library(writexl)
 
 
 ### input info
-input_folder  <- "//research1/Research_Shared/CHRC/Khurshid_Lab/Lab Data/SoRa Imaging/112526_OP FLNBC1 HepG2_YAP TAZ/for quantifying/C1_TAZ"
+input_folder  <- "//research1/Research_Shared/CHRC/Khurshid_Lab/Lab Data/SoRa Imaging/112526_OP FLNBC1 HepG2_YAP TAZ/for quantifying/C1_YAP"
 file_pattern  <- "\\.tiff?$"     
 
 ### channels 
@@ -37,11 +37,11 @@ if_page       <- 1                # channel for target stain
 
 ### segmentation and background
 blur_sigma    <- 2                # smooth before thresholding
-min_nuc_area  <- 3000             # minimum pixel area (odd #)
-watershed_tol <- 1                # watershed tolerance: higher = less splitting of touching nuclei
+min_nuc_area  <- 3000             # minimum pixel area
+watershed_tol <- 0.6                # watershed tolerance: higher = less splitting of touching nuclei
 bg_quantile   <- 0.05             # quantile used for background subtraction (0 to 1)
-nuc_thresh_offset <- 0.02             # lower = detects dimmer nuclei (try 0.01 to 0.05)
-nuc_window_radius <- 50               # local neighborhood size in pixels (~1.5-2x nucleus diameter)
+nuc_thresh_offset <- 0.015        # lower = detects dimmer nuclei (try 0.01 to 0.05)
+nuc_window_radius <- 200          # local neighborhood size in pixels (~1.5-2x nucleus diameter)
 
 ### help
 
@@ -73,11 +73,11 @@ process_sample <- function(dapi_img, if_img, sample_name) {
   dapi_log    <- normalize(log1p(dapi_norm * 100)) # Boosts dim nuclei relative to bright ones
   dapi_smooth <- gblur(dapi_log, sigma = blur_sigma)
   
-  # Adaptive threshold compares each pixel to its local neighborhood
+  ### adaptive thershodl
   nuc_mask <- thresh(dapi_smooth, w = nuc_window_radius, h = nuc_window_radius, offset = nuc_thresh_offset)
   nuc_mask <- fillHull(nuc_mask)
   
-  # Clean jagged edges before watershed
+  ### edges not so crisp
   nuc_mask <- opening(nuc_mask, makeBrush(5, shape = "disc"))
   nuc_labeled <- watershed(distmap(nuc_mask), tolerance = watershed_tol, ext = 1)
   
@@ -115,15 +115,11 @@ process_sample <- function(dapi_img, if_img, sample_name) {
     Cytoplasmic_IF_Per_Cell = safe_div(total_if_cytoplasmic, total_nuclei),
     Cyto_to_Nuc_Ratio = safe_div(total_if_cytoplasmic, total_if_nuclear)
   )
-  
+
   return(list(metrics = metrics, nuc_labeled = nuc_labeled, if_clean = if_clean, dapi_img = dapi_img))
 }
-```
-
-
-```{r setup, include=FALSE}
-
-########## check segmentation with example image ##########
+  
+#---------- check segmentation with example image ---------------#
 
 sample_files <- list.files(input_folder, pattern = file_pattern, full.names = TRUE, ignore.case = TRUE)
 
@@ -132,7 +128,7 @@ if (length(sample_files) == 0) {
 }
 
 ### test on the 1st multipage TIFF
-test_data <- load_multipage_tif(sample_files[2])    # sample_files[x] change the number to change example file in folder
+test_data <- load_multipage_tif(sample_files[1])    # sample_files[x] change the number to change example file in folder
 test_res  <- process_sample(test_data$dapi, test_data$target, test_data$name)
 
 ### display visual check (pink outlines = segmented nuclei; Green = background-subtracted IF)
